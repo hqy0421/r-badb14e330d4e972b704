@@ -34,16 +34,22 @@ export class NavigationDesk {
       profile,
       mode: 'cold',
       flight: null,
+      claim: null,
     };
     this.#pending = step;
     this.#emit('open-start', { key: selection.key, token, profile });
     try {
-      const stored = this.#shelf.consume(selection);
+      const claimed = this.#shelf.claim(selection, token);
       let brief;
       let receipt;
-      if (stored) {
-        brief = stored.brief;
-        receipt = stored.receipt;
+      let ageMs = null;
+      if (claimed) {
+        // The retained body is only reserved here. It is spent below, once this
+        // very attempt is confirmed as the presented navigation.
+        step.claim = claimed.claim;
+        brief = claimed.brief;
+        receipt = claimed.receipt;
+        ageMs = claimed.ageMs;
         step.mode = 'reuse';
       } else {
         step.flight = this.#transport.start(selection, 'open', profile);
@@ -52,6 +58,7 @@ export class NavigationDesk {
         receipt = fetched.id;
       }
       if (this.#pending !== step) {
+        this.#releaseClaim(step);
         return { outcome: 'superseded' };
       }
       this.#publish(brief, {
@@ -68,14 +75,21 @@ export class NavigationDesk {
         mode: step.mode,
         profile,
         receipt,
-        ageMs: stored?.ageMs ?? null,
+        ageMs,
         start,
         commit: this.#now(),
       };
       this.#committed = visible;
       await this.#paint();
       if (this.#pending !== step) {
+        // Replaced before presentation: the prefetch was never fulfilled, so
+        // hand the untouched retained body back to later opens.
+        this.#releaseClaim(step);
         return { outcome: 'superseded' };
+      }
+      if (step.claim) {
+        this.#shelf.commit(step.claim);
+        step.claim = null;
       }
       const finish = this.#now();
       const sample = this.#samples.add({ ...visible, finish });
@@ -83,8 +97,10 @@ export class NavigationDesk {
       return { outcome: 'visible', sample };
     } catch (error) {
       if (this.#pending !== step) {
+        this.#releaseClaim(step);
         return { outcome: 'superseded' };
       }
+      this.#releaseClaim(step);
       this.#emit('open-failed', {
         key: selection.key,
         token,
@@ -98,11 +114,19 @@ export class NavigationDesk {
     }
   }
 
+  #releaseClaim(step) {
+    if (step.claim) {
+      this.#shelf.release(step.claim);
+      step.claim = null;
+    }
+  }
+
   cancel(reason) {
     const step = this.#pending;
     if (step) {
       this.#pending = null;
       step.flight?.cancel();
+      this.#releaseClaim(step);
       this.#emit('open-cancel', { key: step.key, token: step.token, reason });
     }
   }

@@ -4,6 +4,7 @@ export class BriefShelf {
   #now;
   #evicted = 0;
   #expired = 0;
+  #claims = 0;
 
   constructor({ capacity, now }) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 64) {
@@ -45,6 +46,8 @@ export class BriefShelf {
       expires: at + selection.ttlMs,
       uses: 0,
       lastUsed: null,
+      claim: null,
+      claimedAt: null,
     });
   }
 
@@ -52,6 +55,11 @@ export class BriefShelf {
     return Boolean(this.#find(selection));
   }
 
+  /**
+   * Low-level repeated consumption primitive. The navigation flow does not use
+   * this anymore: an open reserves a body with claim() and only commit()s it
+   * once the navigation is actually presented. Kept for direct shelf callers.
+   */
   consume(selection) {
     const entry = this.#find(selection);
     if (!entry) {
@@ -65,6 +73,74 @@ export class BriefShelf {
       ageMs: entry.lastUsed - entry.stored,
       ordinal: entry.uses,
     };
+  }
+
+  /**
+   * Reserve the single retained body for one open attempt. The reservation is
+   * tentative: while the attempt has not presented yet the body stays
+   * available to the navigation that replaces it. release() returns the claim
+   * to the pool; commit() spends the body exactly once, at presentation.
+   */
+  claim(selection, token = null) {
+    const entry = this.#find(selection);
+    if (!entry) {
+      return null;
+    }
+    const claim = {
+      id: ++this.#claims,
+      key: selection.key,
+      revision: selection.revision,
+      receipt: entry.receipt,
+      token,
+    };
+    entry.claim = claim;
+    entry.claimedAt = this.#now();
+    return {
+      claim,
+      brief: entry.brief,
+      receipt: entry.receipt,
+      ageMs: entry.claimedAt - entry.stored,
+    };
+  }
+
+  /**
+   * Fulfill a claimed retained body. The body backs exactly one presented
+   * navigation, so the entry is removed. A stale or already released claim is
+   * a no-op (the entry may have been discarded or replaced in the meantime).
+   */
+  commit(claim) {
+    if (!claim) {
+      return null;
+    }
+    const entry = this.#entries.get(claim.key);
+    if (!entry || entry.claim?.id !== claim.id) {
+      return null;
+    }
+    const usedAt = this.#now();
+    entry.uses++;
+    entry.lastUsed = usedAt;
+    const record = {
+      brief: entry.brief,
+      receipt: entry.receipt,
+      ageMs: entry.lastUsed - entry.stored,
+      ordinal: entry.uses,
+    };
+    this.#entries.delete(claim.key);
+    return record;
+  }
+
+  /** Return a tentative claim without spending the retained body. */
+  release(claim) {
+    if (!claim) {
+      return false;
+    }
+    const entry = this.#entries.get(claim.key);
+    if (!entry || entry.claim?.id !== claim.id) {
+      return false;
+    }
+    entry.claim = null;
+    entry.claimedAt = null;
+    return true;
   }
 
   sweep() {
@@ -93,6 +169,8 @@ export class BriefShelf {
         bytes: entry.brief.bytes,
         receipt: entry.receipt,
         uses: entry.uses,
+        claimed: Boolean(entry.claim),
+        claimToken: entry.claim?.token ?? null,
         stored: entry.stored,
         expires: entry.expires,
         lastUsed: entry.lastUsed,

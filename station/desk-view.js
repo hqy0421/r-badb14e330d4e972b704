@@ -23,13 +23,13 @@ export function renderInventory(state, discard, stop) {
   const entries = state.shelf.entries.map(row => [
     row.key,
     bytes(row.bytes),
-    row.uses,
+    row.claimed ? '打开呈现中' : '可免下载打开',
     ms(Math.max(0, row.expires - state.now)),
     button('移出', () => discard(row.key)),
   ]);
   const tables = [
     element('h3', '可复用简报'),
-    table(['站 / 版', '正文', '消费次数', '剩余保留期', '管理'], entries, '保留库为空'),
+    table(['站 / 版', '正文', '状态', '剩余保留期', '管理'], entries, '保留库为空'),
   ];
   if (state.active.length) {
     tables.push(element('h3', '在途预取'));
